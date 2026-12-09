@@ -1,0 +1,291 @@
+name: Build LineageOS guacamole kernel (baseline)
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: "LineageOS kernel branch to build"
+        required: true
+        default: "lineage-22.1"
+        type: string
+
+jobs:
+  build:
+    name: Build guacamole kernel
+    runs-on: ubuntu-22.04
+    env:
+      ARCH: arm64
+      KERNEL_REPO: https://github.com/LineageOS/android_kernel_oneplus_sm8150.git
+      KERNEL_IMAGE_NAME: Image-dtb
+      DEFCONFIG: lineage_sm8150_defconfig
+      # AOSP clang-r383902 (x86_64) as referenced by kernel/build.config.common
+      CLANG_REPO: https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86
+      CLANG_COMMIT: fcce3268397ce68ee36f9c52f3a55630897328b3
+      CLANG_DIR_NAME: clang-r383902
+      # Device/BoardConfig-confirmed extra config flags (guacamole, lineage-22.1)
+      EXTRA_CONFIG_FLAGS: >-
+        CONFIG_INITRAMFS_IGNORE_SKIP_FLAG=y
+        CONFIG_PROC_CMDLINE_APPEND_ANDROID_FORCE_NORMAL_BOOT=y
+
+    steps:
+      - name: Show runner info
+        run: |
+          set -euxo pipefail
+          uname -a
+          nproc
+          free -h
+          df -h
+
+      - name: Free disk space (remove unused preinstalled packages)
+        run: |
+          set -euxo pipefail
+          # Destructive on the runner only; frees space for the kernel build.
+          sudo rm -rf /usr/share/dotnet \
+                      /opt/ghc \
+                      /usr/local/lib/android \
+                      /opt/hostedtoolcache/CodeQL \
+                      /usr/local/share/boost || true
+          sudo docker image prune --all --force || true
+          df -h
+
+      - name: Install build dependencies
+        run: |
+          set -euxo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            git make bc bison flex libssl-dev libelf-dev python3 zip ccache cpio lz4 dwarves \
+            gcc-aarch64-linux-gnu
+          # NOTE: gcc-aarch64-linux-gnu provides aarch64-linux-gnu-* binutils (as/ld/objcopy/etc.)
+          # which the 4.14 kernel Makefile/CLANG_FLAGS path may expect alongside CROSS_COMPILE.
+
+      - name: Download AOSP clang-r383902 (x86_64)
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p "$HOME/toolchains"
+          cd "$HOME/toolchains"
+          TARBALL_URL="${CLANG_REPO}/+archive/${CLANG_COMMIT}/${CLANG_DIR_NAME}.tar.gz"
+          echo "Attempting tarball download: ${TARBALL_URL}"
+          if curl -fL --retry 3 --retry-delay 5 -o clang.tar.gz "${TARBALL_URL}"; then
+            mkdir -p "${CLANG_DIR_NAME}"
+            tar -xzf clang.tar.gz -C "${CLANG_DIR_NAME}"
+            rm -f clang.tar.gz
+          else
+            echo "Tarball download failed; falling back to sparse git clone of ${CLANG_REPO} at ${CLANG_COMMIT}"
+            rm -rf clang-host
+            git init clang-host
+            cd clang-host
+            git remote add origin "${CLANG_REPO}"
+            git sparse-checkout init --cone
+            git sparse-checkout set "${CLANG_DIR_NAME}"
+            git fetch --depth=1 origin "${CLANG_COMMIT}"
+            git checkout FETCH_HEAD
+            cd "$HOME/toolchains"
+            # Normalize to same layout: $HOME/toolchains/clang-r383902/bin/clang
+            if [ ! -d "${CLANG_DIR_NAME}" ] && [ -d "clang-host/${CLANG_DIR_NAME}" ]; then
+              mv "clang-host/${CLANG_DIR_NAME}" "${CLANG_DIR_NAME}"
+            fi
+          fi
+
+          CLANG_BIN="$HOME/toolchains/${CLANG_DIR_NAME}/bin"
+          test -x "${CLANG_BIN}/clang"
+          echo "${CLANG_BIN}" >> "$GITHUB_PATH"
+          export PATH="${CLANG_BIN}:$PATH"
+          echo "=== clang version ==="
+          clang --version
+          echo "=== ld.lld version ==="
+          ld.lld --version || true
+
+          # Fail clearly if this is not the expected r383902 toolchain.
+          clang --version | grep -E "clang version 11|r383902" || {
+            echo "ERROR: clang version does not look like r383902/clang 11. See output above."
+            exit 1
+          }
+
+      - name: Clone kernel source
+        shell: bash
+        run: |
+          set -euxo pipefail
+          BRANCH="${{ inputs.branch }}"
+          echo "Cloning ${KERNEL_REPO} branch=${BRANCH}"
+          git clone --depth=1 -b "${BRANCH}" "${KERNEL_REPO}" kernel
+          cd kernel
+          echo "=== git remote -v ==="
+          git remote -v
+          echo "=== git branch --show-current ==="
+          git branch --show-current
+          echo "=== git log -1 --oneline ==="
+          git log -1 --oneline
+          echo "=== Makefile version lines ==="
+          sed -n '1,10p' Makefile | grep -E "^(VERSION|PATCHLEVEL|SUBLEVEL|EXTRAVERSION|NAME)" || true
+
+      - name: Configure kernel (defconfig + guacamole extra flags)
+        shell: bash
+        run: |
+          set -euxo pipefail
+          export PATH="$HOME/toolchains/${CLANG_DIR_NAME}/bin:$PATH"
+          cd kernel
+          mkdir -p out
+
+          # NOTE (from kernel tree / device tree, not guessed):
+          # - build.config.common: CC=clang, LD=ld.lld, CLANG_PREBUILT_BIN=.../clang-r383902/bin
+          # - build.config.aarch64: CLANG_TRIPLE=aarch64-linux-gnu-
+          # - device sm8150-common BoardConfigCommon.mk: TARGET_KERNEL_CONFIG=lineage_sm8150_defconfig
+          # - device guacamole BoardConfig.mk: CONFIG_INITRAMFS_IGNORE_SKIP_FLAG=y
+          #                                    CONFIG_PROC_CMDLINE_APPEND_ANDROID_FORCE_NORMAL_BOOT=y
+          # The 4.14 Makefile also has a CLANG_FLAGS path that may add -no-integrated-as and
+          # expects GCC toolchain/binutils; CROSS_COMPILE is provided for binutils compatibility.
+          # If the Makefile/build.config contradicts these flags, review before building.
+
+          MAKE_ARGS=(
+            O=out
+            ARCH=arm64
+            CC=clang
+            LD=ld.lld
+            AR=llvm-ar
+            NM=llvm-nm
+            OBJCOPY=llvm-objcopy
+            OBJDUMP=llvm-objdump
+            STRIP=llvm-strip
+            CLANG_TRIPLE=aarch64-linux-gnu-
+            CROSS_COMPILE=aarch64-linux-gnu-
+            LLVM_IAS=1
+          )
+
+          echo "=== make defconfig ==="
+          make "${MAKE_ARGS[@]}" "${DEFCONFIG}"
+
+          echo "=== applying guacamole extra config flags ==="
+          for kv in ${EXTRA_CONFIG_FLAGS}; do
+            key="${kv%%=*}"
+            val="${kv#*=}"
+            if [ -x scripts/config ]; then
+              if [ "${val}" = "y" ]; then
+                scripts/config --file out/.config -e "${key}"
+              else
+                scripts/config --file out/.config --set-str "${key}" "${val}"
+              fi
+            else
+              echo "scripts/config not found; cannot apply ${kv} safely" >&2
+              exit 1
+            fi
+          done
+
+          # Resolve config dependencies non-interactively.
+          make "${MAKE_ARGS[@]}" olddefconfig
+
+          echo "=== verify required config flags ==="
+          for kv in ${EXTRA_CONFIG_FLAGS}; do
+            key="${kv%%=*}"
+            val="${kv#*=}"
+            grep -n "^${key}=${val}$" out/.config || {
+              echo "ERROR: ${key}=${val} not present in out/.config"
+              exit 1
+            }
+          done
+
+          # Save the effective make args for the build step.
+          printf '%s\n' "${MAKE_ARGS[@]}" > "$GITHUB_WORKSPACE/make_args.txt"
+
+      - name: Build kernel
+        id: build
+        shell: bash
+        run: |
+          set -euxo pipefail
+          export PATH="$HOME/toolchains/${CLANG_DIR_NAME}/bin:$PATH"
+          cd kernel
+          mapfile -t MAKE_ARGS < "$GITHUB_WORKSPACE/make_args.txt"
+
+          echo "=== build start: $(date -u) ===" | tee "$GITHUB_WORKSPACE/build.log"
+          echo "=== make args ===" | tee -a "$GITHUB_WORKSPACE/build.log"
+          printf ' %q' "${MAKE_ARGS[@]}" | tee -a "$GITHUB_WORKSPACE/build.log"
+          echo | tee -a "$GITHUB_WORKSPACE/build.log"
+
+          set +e
+          make -j"$(nproc)" "${MAKE_ARGS[@]}" "${KERNEL_IMAGE_NAME}" 2>&1 | tee -a "$GITHUB_WORKSPACE/build.log"
+          BUILD_RC=${PIPESTATUS[0]}
+          set -e
+
+          echo "=== build end: $(date -u) rc=${BUILD_RC} ===" | tee -a "$GITHUB_WORKSPACE/build.log"
+
+          # Locate kernel image (primary: Image-dtb per BoardConfig; fallback: Image.gz-dtb).
+          IMAGE_PATH=""
+          if [ -f "out/arch/arm64/boot/${KERNEL_IMAGE_NAME}" ]; then
+            IMAGE_PATH="out/arch/arm64/boot/${KERNEL_IMAGE_NAME}"
+          elif [ -f "out/arch/arm64/boot/Image.gz-dtb" ]; then
+            IMAGE_PATH="out/arch/arm64/boot/Image.gz-dtb"
+            echo "WARNING: ${KERNEL_IMAGE_NAME} not found; fell back to Image.gz-dtb" | tee -a "$GITHUB_WORKSPACE/build.log"
+          elif [ -f "out/arch/arm64/boot/Image.gz" ]; then
+            IMAGE_PATH="out/arch/arm64/boot/Image.gz"
+            echo "WARNING: ${KERNEL_IMAGE_NAME} not found; fell back to Image.gz (no dtb appended)" | tee -a "$GITHUB_WORKSPACE/build.log"
+          fi
+
+          echo "image_path=${IMAGE_PATH}" >> "$GITHUB_OUTPUT"
+          echo "build_rc=${BUILD_RC}" >> "$GITHUB_OUTPUT"
+
+          if [ "${BUILD_RC}" -ne 0 ]; then
+            echo "Build failed (rc=${BUILD_RC}). See build.log artifact."
+            exit "${BUILD_RC}"
+          fi
+
+          if [ -z "${IMAGE_PATH}" ]; then
+            echo "ERROR: Build exited 0 but no kernel image was found." | tee -a "$GITHUB_WORKSPACE/build.log"
+            exit 1
+          fi
+
+          echo "Kernel image: ${IMAGE_PATH}" | tee -a "$GITHUB_WORKSPACE/build.log"
+
+      - name: Package AnyKernel3 zip
+        if: steps.build.outcome == 'success'
+        shell: bash
+        run: |
+          set -euxo pipefail
+          cd "$GITHUB_WORKSPACE"
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git AnyKernel3
+          rm -rf AnyKernel3/.git AnyKernel3/.github
+
+          KERNEL_IMAGE="$GITHUB_WORKSPACE/kernel/${{ steps.build.outputs.image_path }}"
+          test -f "${KERNEL_IMAGE}"
+          cp "${KERNEL_IMAGE}" AnyKernel3/
+
+          # Configure AnyKernel3 for OnePlus 7 Pro (guacamole).
+          # anykernel.sh variables vary slightly by template version; patch defensively.
+          AK=AnyKernel3/anykernel.sh
+          sed -i 's/^kernel.string=.*/kernel.string=LineageOS guacamole baseline (unmodified)/' "$AK"
+          sed -i 's/^do.devicecheck=.*/do.devicecheck=1/' "$AK"
+          sed -i 's/^do.modules=.*/do.modules=0/' "$AK"
+          sed -i 's/^do.systemless=.*/do.systemless=0/' "$AK"
+          sed -i 's/^do.cleanup=.*/do.cleanup=1/' "$AK"
+          sed -i 's/^do.cleanuponabort=.*/do.cleanuponabort=0/' "$AK"
+          sed -i 's/^device.name1=.*/device.name1=guacamole/' "$AK"
+          sed -i 's/^device.name2=.*/device.name2=OnePlus7Pro/' "$AK"
+          sed -i 's/^device.name3=.*/device.name3=OnePlus 7 Pro/' "$AK"
+          sed -i 's/^device.name4=.*/device.name4=/' "$AK"
+          sed -i 's/^device.name5=.*/device.name5=/' "$AK"
+
+          # Set block/slot for A-only/A/B as appropriate for guacamole recovery-flashable boot image.
+          # Guacamole uses recovery-as-boot / boot ramdisk; common AnyKernel3 block is auto.
+          # Keep template default block unless clearly wrong; devicecheck is the key safety.
+          # (We do not guess a non-default block.)
+
+          DATE_UTC="$(date -u +%Y%m%d)"
+          ZIP_NAME="guacamole-lineage-baseline-${DATE_UTC}.zip"
+          (cd AnyKernel3 && zip -r9 "../${ZIP_NAME}" ./* -x .gitignore)
+          echo "ZIP_NAME=${ZIP_NAME}" >> "$GITHUB_ENV"
+          ls -lh "${ZIP_NAME}"
+
+      - name: Upload build log (always)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: warn
+
+      - name: Upload kernel zip
+        if: steps.build.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: guacamole-kernel-zip
+          path: ${{ env.ZIP_NAME }}
+          if-no-files-found: error
