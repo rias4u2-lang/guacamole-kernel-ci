@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       branch:
-        description: "LineageOS kernel branch to build"
+        description: "LineageOS kernel branch to build (default: current guacamole release per lineage wiki)"
         required: true
-        default: "lineage-22.1"
+        default: "lineage-24.0"
         type: string
 
 jobs:
@@ -16,13 +16,17 @@ jobs:
     env:
       ARCH: arm64
       KERNEL_REPO: https://github.com/LineageOS/android_kernel_oneplus_sm8150.git
-      KERNEL_IMAGE_NAME: Image-dtb
-      DEFCONFIG: lineage_sm8150_defconfig
+      # Default image/defconfig target current LineageOS 24.0 (guacamole) per lineage wiki/device tree.
+      # lineage-24.0 sm8150-common: BOARD_KERNEL_IMAGE_NAME=Image, TARGET_KERNEL_CONFIG=vendor/sm8150-perf_defconfig vendor/oplus.config
+      # guacamole adds: vendor/oplus_non_dynamic.config (carries CONFIG_INITRAMFS_IGNORE_SKIP_FLAG=y and
+      # CONFIG_PROC_CMDLINE_APPEND_ANDROID_FORCE_NORMAL_BOOT=y). For older branches (e.g. lineage-22.1) override inputs/vars.
+      KERNEL_IMAGE_NAME: Image
+      DEFCONFIG: vendor/sm8150-perf_defconfig vendor/oplus.config vendor/oplus_non_dynamic.config
       # AOSP clang-r383902 (x86_64) as referenced by kernel/build.config.common
       CLANG_REPO: https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86
       CLANG_COMMIT: fcce3268397ce68ee36f9c52f3a55630897328b3
       CLANG_DIR_NAME: clang-r383902
-      # Device/BoardConfig-confirmed extra config flags (guacamole, lineage-22.1)
+      # Safety-check flags (verified present in vendor/oplus_non_dynamic.config on lineage-24.0; applied/verified regardless)
       EXTRA_CONFIG_FLAGS: >-
         CONFIG_INITRAMFS_IGNORE_SKIP_FLAG=y
         CONFIG_PROC_CMDLINE_APPEND_ANDROID_FORCE_NORMAL_BOOT=y
@@ -135,6 +139,8 @@ jobs:
           #                                    CONFIG_PROC_CMDLINE_APPEND_ANDROID_FORCE_NORMAL_BOOT=y
           # The 4.14 Makefile also has a CLANG_FLAGS path that may add -no-integrated-as and
           # expects GCC toolchain/binutils; CROSS_COMPILE is provided for binutils compatibility.
+          # LLVM_IAS is intentionally NOT set (stock build.config does not set it); this keeps
+          # the build closer to the baseline Makefile behavior.
           # If the Makefile/build.config contradicts these flags, review before building.
 
           MAKE_ARGS=(
@@ -149,13 +155,39 @@ jobs:
             STRIP=llvm-strip
             CLANG_TRIPLE=aarch64-linux-gnu-
             CROSS_COMPILE=aarch64-linux-gnu-
-            LLVM_IAS=1
           )
 
           echo "=== make defconfig ==="
-          make "${MAKE_ARGS[@]}" "${DEFCONFIG}"
+          # DEFCONFIG may be a single defconfig name or a space-separated list of vendor fragments
+          # (lineage-24.0 sm8150 uses: vendor/sm8150-perf_defconfig vendor/oplus.config vendor/oplus_non_dynamic.config).
+          # Use merge_config.sh for fragment lists; plain make target for a single defconfig.
+          read -r -a DEFCONFIG_LIST <<< "${DEFCONFIG}"
+          if [ "${#DEFCONFIG_LIST[@]}" -gt 1 ]; then
+            echo "Multiple config fragments detected (${#DEFCONFIG_LIST[@]}); using scripts/kconfig/merge_config.sh"
+            test -x scripts/kconfig/merge_config.sh || { echo "ERROR: scripts/kconfig/merge_config.sh not found"; exit 1; }
+            FRAG_PATHS=()
+            for frag in "${DEFCONFIG_LIST[@]}"; do
+              if [ -f "arch/arm64/configs/${frag}" ]; then
+                FRAG_PATHS+=("arch/arm64/configs/${frag}")
+              elif [ -f "${frag}" ]; then
+                FRAG_PATHS+=("${frag}")
+              else
+                echo "ERROR: config fragment not found: ${frag}" >&2
+                exit 1
+              fi
+            done
+            # merge_config.sh merges fragments; -m skips running make (we run olddefconfig ourselves).
+            mkdir -p out
+            export KCONFIG_CONFIG="$PWD/out/.config"
+            bash scripts/kconfig/merge_config.sh -O out -m "${FRAG_PATHS[@]}" || {
+              echo "WARNING: merge_config.sh returned nonzero (may be warnings); checking for out/.config"
+            }
+            test -f out/.config || { echo "ERROR: merge_config.sh did not produce out/.config"; exit 1; }
+          else
+            make "${MAKE_ARGS[@]}" "${DEFCONFIG}"
+          fi
 
-          echo "=== applying guacamole extra config flags ==="
+          echo "=== applying/verifying extra config flags (safety) ==="
           for kv in ${EXTRA_CONFIG_FLAGS}; do
             key="${kv%%=*}"
             val="${kv#*=}"
@@ -173,6 +205,18 @@ jobs:
 
           # Resolve config dependencies non-interactively.
           make "${MAKE_ARGS[@]}" olddefconfig
+
+          echo "=== VDSO / COMPAT_VDSO config check ==="
+          grep -E "CONFIG_COMPAT_VDSO|CONFIG_VDSO" out/.config || true
+
+          if grep -q '^CONFIG_COMPAT_VDSO=y' out/.config; then
+            echo "CONFIG_COMPAT_VDSO=y detected; adding 32-bit ARM toolchain and CROSS_COMPILE_ARM32."
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends gcc-arm-linux-gnueabi
+            MAKE_ARGS+=(CROSS_COMPILE_ARM32=arm-linux-gnueabi-)
+          else
+            echo "CONFIG_COMPAT_VDSO=y not set; no ARM32 cross-compiler needed."
+          fi
 
           echo "=== verify required config flags ==="
           for kv in ${EXTRA_CONFIG_FLAGS}; do
@@ -251,6 +295,10 @@ jobs:
           # Configure AnyKernel3 for OnePlus 7 Pro (guacamole).
           # anykernel.sh variables vary slightly by template version; patch defensively.
           AK=AnyKernel3/anykernel.sh
+
+          echo "=== AnyKernel3 original block/slot/ramdisk/vbmeta lines ==="
+          grep -nE '^(BLOCK|IS_SLOT_DEVICE|RAMDISK_COMPRESSION|PATCH_VBMETA_FLAG)=' "$AK" || true
+
           sed -i 's/^kernel.string=.*/kernel.string=LineageOS guacamole baseline (unmodified)/' "$AK"
           sed -i 's/^do.devicecheck=.*/do.devicecheck=1/' "$AK"
           sed -i 's/^do.modules=.*/do.modules=0/' "$AK"
@@ -263,10 +311,17 @@ jobs:
           sed -i 's/^device.name4=.*/device.name4=/' "$AK"
           sed -i 's/^device.name5=.*/device.name5=/' "$AK"
 
-          # Set block/slot for A-only/A/B as appropriate for guacamole recovery-flashable boot image.
-          # Guacamole uses recovery-as-boot / boot ramdisk; common AnyKernel3 block is auto.
-          # Keep template default block unless clearly wrong; devicecheck is the key safety.
-          # (We do not guess a non-default block.)
+          # Explicitly set block/slot using the cloned AnyKernel3 variable syntax (uppercase, semicolons).
+          sed -i 's|^BLOCK=.*|BLOCK=auto;|' "$AK"
+          sed -i 's|^IS_SLOT_DEVICE=.*|IS_SLOT_DEVICE=auto;|' "$AK"
+
+          echo "=== AnyKernel3 patched block/slot/ramdisk/vbmeta lines ==="
+          grep -nE '^(BLOCK|IS_SLOT_DEVICE|RAMDISK_COMPRESSION|PATCH_VBMETA_FLAG)=' "$AK" || true
+
+          echo "=== AnyKernel3 verification ==="
+          grep -n '^device.name1=guacamole$' "$AK" || { echo "ERROR: device.name1=guacamole not applied in anykernel.sh"; exit 1; }
+          grep -n '^do.devicecheck=1$' "$AK" || { echo "ERROR: do.devicecheck=1 not applied in anykernel.sh"; exit 1; }
+          echo "AnyKernel3 devicecheck/name verification: OK"
 
           DATE_UTC="$(date -u +%Y%m%d)"
           ZIP_NAME="guacamole-lineage-baseline-${DATE_UTC}.zip"
@@ -283,9 +338,9 @@ jobs:
           if-no-files-found: warn
 
       - name: Upload kernel zip
-        if: steps.build.outcome == 'success'
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: guacamole-kernel-zip
-          path: ${{ env.ZIP_NAME }}
-          if-no-files-found: error
+          path: guacamole-lineage-baseline-*.zip
+          if-no-files-found: warn
