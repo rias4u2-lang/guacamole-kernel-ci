@@ -185,3 +185,40 @@ Changes made to `.github/workflows/build-kernel.yml`:
 - Kernel version string verified: `Linux version 4.14.357-openela-perf-g0521dc291cf1 (runner@runnervm986ps) (Android (6443078 based on r383902) clang version 11.0.1 ... r383902 ...) #1 SMP PREEMPT Thu Dec 10 12:49:40 UTC 2026`
 - Match: contains `g0521dc291cf1` and matches phone kernel family (`4.14.357-openela-perf-g0521dc291cf1`).
 
+
+### 2026-12-11 — FASTBOOT FLASH stageC to device (verified booting)
+
+**Device state before flash (checked via adb):**
+- `adb devices`: `e0bdb85b device usb:1-1 product:OnePlus7Pro model:GM1911 device:OnePlus7Pro`
+- ROM: `OnePlus7Pro`, Android 16 (`BP4A.251205.006`), security patch 2026-09-01
+- Running kernel was the **baseline** Image: `4.14.357-openela-perf-g0521dc291cf1 #1 SMP PREEMPT Thu Dec 10 12:49:40 UTC 2026`
+- Slot `_a`, `ro.boot.verifiedbootstate=orange` (unlocked), `ro.boot.flash.locked` empty
+- Root: `adb root` works because ROM is `userdebug` (`ro.debuggable=1`). **Magisk not installed**: `/data/adb/magisk` empty; Magisk app (`com.topjohnwu.magisk`) is installed but only the stub APK.
+- Note: `su` binary does not exist; adb shell already runs as uid 0 (context `u:r:su:s0`).
+
+**Backups (before touching boot):**
+- `adb exec-out dd if=/dev/block/by-name/boot_a` -> `~/guac-flash/boot_a_current.img` (100,663,376 bytes pulled) / `boot_a_backup_trim.img` (exact 96 MiB = 100,663,296 bytes)
+- `boot_b` -> `~/guac-flash/boot_b_backup.img`
+- sha256: boot_a `c9316809fe0309a1814a8e52d0d77c9c9049810f5a334db009105dc20a7356de`, boot_b `5bb3c173c933573f12040e77578ff88f5173f355e41bd5141a644d8ff4d47052`
+
+**Flashing method (no TWRP needed, no Magisk needed):**
+1. Extracted `lib/arm64-v8a/libmagiskboot.so` from official `Magisk-v31.1.apk` (GitHub release) -> `~/guac-flash/magiskboot` (runs directly in Termux aarch64).
+2. `magiskboot unpack boot_a_current.img` (HEADER_VER 2, kernel 47,030,272 = baseline Image; ramdisk lz4_legacy; DTB 9,053,968).
+3. Replaced `kernel` with stageC `Image` (51,335,168) from `guacamole-nethunter-stageC-0521dc291cf1-20261210.zip`, then `magiskboot repack boot.img stageC_boot.img`. Ramdisk/DTB/cmdline/OS version preserved.
+4. Test booted with `fastboot boot stageC_boot.img` (non-destructive) -> system reached `sys.boot_completed=1` with stageC kernel.
+5. Permanent: `fastboot flash boot stageC_trim.img`.
+
+**Pitfall found (important for future flashes):**
+- Pulled partition was 100,663,376 bytes (96 MiB + 80 bytes read past the partition end). Flashing that directly fails: `FAILED (remote: 'Error flashing partition : Volume Full')` (fastboot: "boot_a partition size: 100663296, boot_a image size: 100663376").
+- Fix: trim repacked image to the exact partition size before flashing: `head -c 100663296 stageC_boot.img > stageC_trim.img`. Then flash succeeds. Keep trimmed baseline backup for restore.
+- Restore command if ever needed: `fastboot flash boot boot_a_backup_trim.img`.
+
+**Post-flash verification (persistent, after `fastboot reboot`):**
+- `uname -a`: `Linux localhost 4.14.357-openela-perf-g0521dc291cf1 #1 SMP PREEMPT Thu Dec 10 16:06:53 UTC 2026 aarch64` (stageC build timestamp, matches CI artifact).
+- `ro.boot.slot_suffix=_a`, ROM `BP4A.251205.006`, `sys.boot_completed=1`.
+- `/proc/config.gz` contains stageC options all `=y`: `ATH9K_HTC`, `CARL9170`, `RT2800USB`, `RTL8187`, `RTL8XXXU`, `MAC80211`, `CFG80211`, `USB_SERIAL_FTDI_SIO`, `USB_SERIAL_CP210X`, `USB_SERIAL_CH341`, `USB_SERIAL_PL2303`, `USB_ACM`, `USB_CONFIGFS_ACM`, `SYSVIPC`, `USER_NS` (11/11 checked).
+- `/sys/bus/usb/drivers` shows registered: `ath9k_htc`, `carl9170`, `rt2500usb`, `rt2800usb`, `rt73usb`, `rtl8187`, `rtl8xxxu`, `ch341`, `cp210x`, `ftdi_sio`, `pl2303`, plus `usbserial`/`usb-storage`/`usbhid`.
+- `/sys/class/udc` = `a600000.dwc3` (USB gadget controller present; NetHunter USB arsenal path alive).
+- `CONFIG_DVB_USB_RTL28XXU`, `CONFIG_USB_AIRSPY`, `CONFIG_USB_HACKRF` absent from final config (as documented: RTL-SDR stays userspace-only; Airspy/HackRF in-kernel still missing V4L2 deps).
+- dmesg: normal boot, no panic/watchdog; only known-benign OPLUS/NFC/ELUS messages.
+- Physical feature tests still pending (needs adapters): external WiFi monitor/injection (ath9k_htc etc.), USB-serial, RTL-SDR.
