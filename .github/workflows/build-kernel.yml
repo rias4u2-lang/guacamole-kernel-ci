@@ -13,6 +13,11 @@ on:
         required: false
         default: "0521dc291cf10bd754fb5ff385e74875c406d577"
         type: string
+      stage:
+        description: "Build stage (controls fragment + zip name): baseline|stageA|stageB|stageC"
+        required: true
+        default: "stageA"
+        type: string
 
 jobs:
   build:
@@ -144,46 +149,44 @@ jobs:
             echo "Pinned commit verified: ${ACTUAL}"
           fi
 
-      - name: Configure kernel (defconfig + guacamole extra flags)
+      - name: Configure kernel (defconfig + guacamole extra flags + stage fragment)
         shell: bash
+        working-directory: ${{ github.workspace }}/kernel
         run: |
           set -euxo pipefail
-          export PATH="$HOME/toolchains/${CLANG_DIR_NAME}/bin:$PATH"
-          cd kernel
+
+          if [ -z "${KERNEL_IMAGE_NAME:-}" ]; then
+            echo "KERNEL_IMAGE_NAME is not set (was it exported by the build step?)"
+            exit 1
+          fi
+
           mkdir -p out
 
-          # NOTE (from kernel tree / device tree, not guessed):
-          # - build.config.common (lineage-23.2): CC=clang, LD=ld.lld, CLANG_PREBUILT_BIN=.../clang-r383902/bin
-          # - build.config.aarch64: CLANG_TRIPLE/CROSS_COMPILE aarch64-linux-gnu-
-          # - sm8150-common BoardConfigCommon.mk (lineage-23.2): TARGET_KERNEL_CONFIG=vendor/sm8150-perf_defconfig vendor/oplus.config; BOARD_KERNEL_IMAGE_NAME=Image
-          # - guacamole BoardConfig.mk (lineage-23.2): TARGET_KERNEL_CONFIG += vendor/oplus_non_dynamic.config
-          #   (oplus_non_dynamic.config carries CONFIG_INITRAMFS_IGNORE_SKIP_FLAG=y and CONFIG_PROC_CMDLINE_APPEND_ANDROID_FORCE_NORMAL_BOOT=y)
-          # The 4.14 Makefile may add -no-integrated-as in CLANG_FLAGS path; CROSS_COMPILE provided for binutils.
-          # LLVM_IAS intentionally NOT set (stock build.config does not set it).
-          # If the Makefile/build.config contradicts these flags, review before building.
+          if [ -z "${DEFCONFIG:-}" ]; then
+            echo "DEFCONFIG is not set (add guacamole defconfig from the verified source)."
+            exit 1
+          fi
 
-          MAKE_ARGS=(
-            O=out
-            ARCH=arm64
-            CC=clang
-            LD=ld.lld
-            AR=llvm-ar
-            NM=llvm-nm
-            OBJCOPY=llvm-objcopy
-            OBJDUMP=llvm-objdump
-            STRIP=llvm-strip
-            CLANG_TRIPLE=aarch64-linux-gnu-
-            CROSS_COMPILE=aarch64-linux-gnu-
-          )
+          STAGE="${{ inputs.stage }}"
+          echo "Build stage: ${STAGE}"
+          EXTRA_FRAG=""
+          if [ "${STAGE}" = "stageA" ]; then EXTRA_FRAG="$GITHUB_WORKSPACE/fragments/nethunter-stageA.config"; fi
+          if [ "${STAGE}" = "stageB" ]; then EXTRA_FRAG="$GITHUB_WORKSPACE/fragments/nethunter-stageB.config"; fi
+          if [ "${STAGE}" = "stageC" ]; then EXTRA_FRAG="$GITHUB_WORKSPACE/fragments/nethunter-stageC.config"; fi
+          if [ -n "${EXTRA_FRAG}" ]; then
+            test -f "${EXTRA_FRAG}"
+            cp "${EXTRA_FRAG}" "arch/arm64/configs/vendor/nethunter-${STAGE}.config"
+            echo "Added stage fragment: ${EXTRA_FRAG}"
+          fi
 
           echo "=== make defconfig ==="
-          # DEFCONFIG may be a single defconfig name or a space-separated list of vendor fragments
-          # (lineage-24.0 sm8150 uses: vendor/sm8150-perf_defconfig vendor/oplus.config vendor/oplus_non_dynamic.config).
-          # Use merge_config.sh for fragment lists; plain make target for a single defconfig.
           read -r -a DEFCONFIG_LIST <<< "${DEFCONFIG}"
+          if [ -n "${EXTRA_FRAG}" ]; then
+            DEFCONFIG_LIST+=("vendor/nethunter-${STAGE}.config")
+          fi
           if [ "${#DEFCONFIG_LIST[@]}" -gt 1 ]; then
             echo "Multiple config fragments detected (${#DEFCONFIG_LIST[@]}); using scripts/kconfig/merge_config.sh"
-            test -x scripts/kconfig/merge_config.sh || { echo "ERROR: scripts/kconfig/merge_config.sh not found"; exit 1; }
+            test -x scripts/kconfig/merge_config.sh
             FRAG_PATHS=()
             for frag in "${DEFCONFIG_LIST[@]}"; do
               if [ -f "arch/arm64/configs/${frag}" ]; then
@@ -191,64 +194,76 @@ jobs:
               elif [ -f "${frag}" ]; then
                 FRAG_PATHS+=("${frag}")
               else
-                echo "ERROR: config fragment not found: ${frag}" >&2
+                echo "defconfig fragment not found: ${frag}"
                 exit 1
               fi
             done
-            # merge_config.sh merges fragments; -m skips running make (we run olddefconfig ourselves).
-            mkdir -p out
-            export KCONFIG_CONFIG="$PWD/out/.config"
-            bash scripts/kconfig/merge_config.sh -O out -m "${FRAG_PATHS[@]}" || {
-              echo "WARNING: merge_config.sh returned nonzero (may be warnings); checking for out/.config"
-            }
-            test -f out/.config || { echo "ERROR: merge_config.sh did not produce out/.config"; exit 1; }
+            ( cd "$PWD" && KCONFIG_CONFIG=out/.config bash scripts/kconfig/merge_config.sh -m -O out "${FRAG_PATHS[@]}" )
+            make O=out ARCH=arm64 olddefconfig
           else
-            make "${MAKE_ARGS[@]}" "${DEFCONFIG}"
+            if [ -f "arch/arm64/configs/${DEFCONFIG}" ]; then
+              echo "Using defconfig: ${DEFCONFIG}"
+              make O=out ARCH=arm64 "${DEFCONFIG}"
+            else
+              echo "Defconfig not found in tree: arch/arm64/configs/${DEFCONFIG}"
+              echo "=== listing arch/arm64/configs matching *guacamole* ==="
+              ls -1 arch/arm64/configs | grep -i guacamole || true
+              echo "=== listing arch/arm64/configs matching *sm8150* ==="
+              ls -1 arch/arm64/configs | grep -i sm8150 || true
+              echo "Falling back to make help / olddefconfig is NOT safe. Add the real defconfig."
+              exit 1
+            fi
           fi
 
-          echo "=== applying/verifying extra config flags (safety) ==="
+          test -f out/.config
+
+          echo "=== applying/verifying extra config flags ==="
           for kv in ${EXTRA_CONFIG_FLAGS}; do
             key="${kv%%=*}"
-            val="${kv#*=}"
-            if [ -x scripts/config ]; then
-              if [ "${val}" = "y" ]; then
-                scripts/config --file out/.config -e "${key}"
-              else
-                scripts/config --file out/.config --set-str "${key}" "${val}"
-              fi
+            if grep -q "^${key}=" out/.config; then
+              sed -i "s/^${key}=.*/${kv}/" out/.config
+            elif grep -q "^# ${key} is not set" out/.config; then
+              sed -i "s/^# ${key} is not set/${kv}/" out/.config
             else
-              echo "scripts/config not found; cannot apply ${kv} safely" >&2
-              exit 1
+              echo "${kv}" >> out/.config
             fi
           done
 
-          # Resolve config dependencies non-interactively.
-          make "${MAKE_ARGS[@]}" olddefconfig
+          make O=out ARCH=arm64 olddefconfig
 
           echo "=== VDSO / COMPAT_VDSO config check ==="
           grep -E "CONFIG_COMPAT_VDSO|CONFIG_VDSO" out/.config || true
-
-          if grep -q '^CONFIG_COMPAT_VDSO=y' out/.config; then
-            echo "CONFIG_COMPAT_VDSO=y detected; adding 32-bit ARM toolchain and CROSS_COMPILE_ARM32."
+          if grep -q "^CONFIG_COMPAT_VDSO=y" out/.config; then
+            echo "CONFIG_COMPAT_VDSO=y detected. This 4.14 kernel's arm64 vdso32 build is brittle on clang."
+            echo "Leaving COMPAT_VDSO enabled, but installing arm-linux-gnueabi gcc for vdso32 if needed."
+            echo "COMPAT_VDSO_NEEDS_ARM32=yes" >> "$GITHUB_ENV"
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends gcc-arm-linux-gnueabi
-            MAKE_ARGS+=(CROSS_COMPILE_ARM32=arm-linux-gnueabi-)
+            arm-linux-gnueabi-gcc --version | head -1
           else
             echo "CONFIG_COMPAT_VDSO=y not set; no ARM32 cross-compiler needed."
+            echo "COMPAT_VDSO_NEEDS_ARM32=no" >> "$GITHUB_ENV"
           fi
 
           echo "=== verify required config flags ==="
           for kv in ${EXTRA_CONFIG_FLAGS}; do
-            key="${kv%%=*}"
-            val="${kv#*=}"
-            grep -n "^${key}=${val}$" out/.config || {
-              echo "ERROR: ${key}=${val} not present in out/.config"
-              exit 1
-            }
+            grep -n "^${kv}$" out/.config
           done
 
-          # Save the effective make args for the build step.
-          printf '%s\n' "${MAKE_ARGS[@]}" > "$GITHUB_WORKSPACE/make_args.txt"
+          echo "=== defconfig summary (selected) ==="
+          grep -E "^(CONFIG_LOCALVERSION|CONFIG_ANDROID|CONFIG_KALLSYMS|CONFIG_MODULES)=" out/.config | head -50 || true
+
+          echo "=== stage config verification (grep resulting .config) ==="
+          if [ -n "${EXTRA_FRAG}" ]; then
+            while IFS= read -r line; do
+              case "$line" in
+                CONFIG_*=*|\#\ CONFIG_*" is not set")
+                  key="${line#\# }"; key="${key%% is not set}"; key="${key%%=*}"
+                  grep -n "^${key}=" out/.config || grep -n "^# ${key} is not set" out/.config || echo "MISSING_FROM_FINAL_CONFIG: ${key}"
+                  ;;
+              esac
+            done < "${EXTRA_FRAG}"
+          fi
 
       - name: Build kernel
         id: build
@@ -344,7 +359,8 @@ jobs:
 
           DATE_UTC="$(date -u +%Y%m%d)"
           SHORT_SHA="$(cd "$GITHUB_WORKSPACE/kernel" && git rev-parse --short=12 HEAD)"
-          ZIP_NAME="guacamole-lineage23.2-${SHORT_SHA}-${DATE_UTC}.zip"
+          STAGE="${{ inputs.stage }}"
+          ZIP_NAME="guacamole-nethunter-${STAGE}-${SHORT_SHA}-${DATE_UTC}.zip"
           (cd AnyKernel3 && zip -r9 "../${ZIP_NAME}" ./* -x .gitignore)
           echo "ZIP_NAME=${ZIP_NAME}" >> "$GITHUB_ENV"
           ls -lh "${ZIP_NAME}"
@@ -353,7 +369,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: build-log
+          name: build-log-${{ inputs.stage }}
           path: build.log
           if-no-files-found: warn
 
@@ -361,6 +377,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: guacamole-kernel-zip
+          name: guacamole-nethunter-${{ inputs.stage }}-zip
           path: guacamole-*.zip
           if-no-files-found: warn
