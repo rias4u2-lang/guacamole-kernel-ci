@@ -10,7 +10,7 @@
 |---|---:|---|---|---|---|---|
 | A - NetHunter core | PASS (run 48572047163, 2026-12-10, attempt 3) | `guacamole-nethunter-stageA-0521dc291cf1-20261210.zip` | `640688c77fbe6130f4565d8ce43ed0ddf7646da903ae6611acca03f049d11559` | SYSVIPC/POSIX_MQUEUE/UTS_NS/IPC_NS/PID_NS/NET_NS/USER_NS; USB_CONFIGFS_ACM/ECM/ECM_SUBSET/EEM/SERIAL/OBEX; USB_ACM(host); BT_RFCOMM/BT_RFCOMM_TTY/BT_HIDP (all verified present in final .config; no MISSING_FROM_FINAL_CONFIG) | Built-in qcacld-3.0 monitor/injection NOT ported (invasive; see 0.4). No out-of-tree WiFi drivers. Stage A zip kernel.string cosmetic was `baseline (unmodified)` (workflow fixed after). | Boot, `uname -r` contains g0521dc291cf1; NetHunter chroot start; USB HID gadget test; BT RFCOMM sanity. |
 | B - External WiFi | PASS (run 48581667486, 2026-12-10, attempt 2) | `guacamole-nethunter-stageB-0521dc291cf1-20261210.zip` | `2c95f86b90a29ac0b63bdce2aba454014355fba4dcae14ddc138e70de48324c2` | Cumulative A + MAC80211/RC_MINSTREL_HT/MESH/LEDS + ATH9K_HTC/CARL9170/RT2500USB/RT73USB/RT2800USB/RTL8187/RTL8XXXU (all verified present in final .config) | Out-of-tree RTW88/RTL8188EUS/MT76/RTL8812AU/8814AU/88x2BU NOT ported (source not in LOS tree). Internal qcacld-3.0 injection/monitor NOT patched. | USB OTG adapter; `lsusb` shows adapter; `ip link`/`iw` shows interface; monitor mode test (`airmon-ng`/`iw`); injection test adapter-dependent |
-| C - SDR | PENDING | - | - | planned: USB serial (FTDI/CP210X/CH341/PL2303), optional airspy/hackrf/msi2500 modules | DVB_USB_RTL28XXU must not block RTL-SDR userspace (blacklist if enabled) | RTL-SDR/HackRF detection, lsusb, rtl_test |
+| C - SDR | PASS (run 48586585876, 2026-12-10) | `guacamole-nethunter-stageC-0521dc291cf1-20261210.zip` | `74477d788e062c6173cd10b5b55423a3c60a3c5e9b387572718d2f67bf7e21b4` | Cumulative A+B + USB_SERIAL/GENERIC + FTDI_SIO/CP210X/CH341/PL2303 (verified in .config). DVB_USB_RTL28XXU not enabled. | USB_AIRSPY/USB_HACKRF=m did NOT apply (missing from final .config; likely unmet V4L2/VIDEOBUF2 deps under this config) — userspace libusb still works for Airspy/HackRF. USB_MSI2500 not attempted (SPI dep). | USB OTG + `lsusb`; RTL-SDR `rtl_test` (userspace); HackRF/Airspy userspace detection; USB-serial adapter `/dev/ttyUSB*` |
 | D - Root (research) | N/A (no build) | - | - | research only | - | Magisk/KernelSU decision |
 
 ## Log
@@ -30,6 +30,19 @@
 - AnyKernel3 checks (extracted): `do.devicecheck=1`, `device.name1=guacamole`, `device.name2=OnePlus7Pro` present. `BLOCK=auto;`, `IS_SLOT_DEVICE=auto;` set by workflow. `kernel.string` was `LineageOS guacamole baseline (unmodified)` (cosmetic; workflow fixed after this run to include stage).
 - Config verification: CI "stage config verification" step grepped final `out/.config` for every option from fragment; no `MISSING_FROM_FINAL_CONFIG` lines in log (confirmed by log grep). Confirmed present: CONFIG_SYSVIPC=y, CONFIG_POSIX_MQUEUE=y, CONFIG_UTS_NS=y, CONFIG_IPC_NS=y, CONFIG_PID_NS=y, CONFIG_NET_NS=y (and rest of fragment per same check).
 - Safety: no flash/fastboot/phone/credentials used.
+
+### Stage B (External WiFi, cumulative on A) — PASS
+- Run 1: `48576641462` (stageB) — FAIL (packaging): unbound `${STAGE}` in kernel.string sed line (STAGE defined later). Fix `283f0fc`.
+- Run 2: `48581667486` (stageB) — PASS. Artifact `guacamole-nethunter-stageB-0521dc291cf1-20261210.zip` sha256 `2c95f86b90a29ac0b63bdce2aba454014355fba4dcae14ddc138e70de48324c2`. AnyKernel3 safety checks OK. No MISSING_FROM_FINAL_CONFIG.
+- Scope: in-tree mac80211 + ath9k_htc/carl9170/rt2x00/rt2800usb/rtl8187/rtl8xxxu only. Out-of-tree RTW88/RTL8188EUS/MT76/RTL8812AU family not ported (source not integrated). qcacld-3.0 monitor/injection not patched.
+
+### Stage C (SDR, cumulative on B) — PASS (with noted limits)
+- Run 1: `48586585876` (stageC) — PASS. Artifact `guacamole-nethunter-stageC-0521dc291cf1-20261210.zip` sha256 `74477d788e062c6173cd10b5b55423a3c60a3c5e9b387572718d2f67bf7e21b4`. AnyKernel3 safety checks OK.
+- Config: USB serial adapters (FTDI/CP210X/CH341/PL2303) applied. `DVB_USB_RTL28XXU` not present/enabled (good for RTL-SDR userspace). `USB_AIRSPY`/`USB_HACKRF` requested as `=m` but not present in final .config (likely unmet V4L2/VIDEOBUF2 deps) — documented, no rebuild attempted (build passed; core SDR goal met).
+- No flash/fastboot/phone/credentials.
+
+### Stage D (Root) — RESEARCH ONLY (no build)
+- See Stage D section below. Recommendation: Magisk first; KernelSU non-GKI manual hooks possible but higher risk / official non-GKI support dropped after v1.0.
 
 ## STEP 0 - RESEARCH (read-only)
 
@@ -174,7 +187,11 @@ Not covered by in-tree build: RTL8812AU/8814AU/88xx2bu/8821au, RTL8188EUS, MT76x
 - Explicitly keep `# CONFIG_DVB_USB_RTL28XXU is not set`.
 
 ### Build result
-- (updated after CI)
+- PASS. Run `48586585876` (stageC, ref ci/nethunter, commit `0521dc291cf10bd754fb5ff385e74875c406d577`) completed success on 2026-12-10.
+- Artifact: `guacamole-nethunter-stageC-0521dc291cf1-20261210.zip` (sha256 `74477d788e062c6173cd10b5b55423a3c60a3c5e9b387572718d2f67bf7e21b4`).
+- Verification: Image present; kernel string `Linux version 4.14.357-openela-perf-g0521dc291cf1 ... #1 SMP PREEMPT Thu Dec 10 16:06:53 UTC 2026`; AnyKernel3 `do.devicecheck=1`, `device.name1=guacamole`, `device.name2=OnePlus7Pro`, `kernel.string=LineageOS 23.2 guacamole nethunter (stageC)`.
+- Config verification: no MISSING_FROM_FINAL_CONFIG except `CONFIG_DVB_USB_RTL28XXU` (expected absent because DVB stack not enabled; this means it is NOT binding RTL-SDR devices — desired), `CONFIG_USB_AIRSPY`, `CONFIG_USB_HACKRF` (requested =m but did not land in final .config; likely missing V4L2/VIDEOBUF2 dependency enablement in this fragment). USB serial options confirmed present (`CONFIG_USB_SERIAL_FTDI_SIO=y` etc).
+- Practical impact: RTL-SDR works via USB host + userspace librtlsdr (no kernel DVB claim). HackRF/Airspy userspace via libusb still viable over USB host; in-kernel V4L2 modules not enabled in this build.
 
 ## STAGE D - ROOT (research only, NO BUILD)
 
