@@ -367,6 +367,7 @@ jobs:
           # Configure AnyKernel3 for OnePlus 7 Pro (guacamole).
           # anykernel.sh variables vary slightly by template version; patch defensively.
           AK=AnyKernel3/anykernel.sh
+          STAGE="${{ inputs.stage }}"
 
           echo "=== AnyKernel3 original block/slot/ramdisk/vbmeta lines ==="
           grep -nE '^(BLOCK|IS_SLOT_DEVICE|RAMDISK_COMPRESSION|PATCH_VBMETA_FLAG)=' "$AK" || true
