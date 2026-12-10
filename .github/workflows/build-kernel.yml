@@ -371,7 +371,7 @@ jobs:
           echo "=== AnyKernel3 original block/slot/ramdisk/vbmeta lines ==="
           grep -nE '^(BLOCK|IS_SLOT_DEVICE|RAMDISK_COMPRESSION|PATCH_VBMETA_FLAG)=' "$AK" || true
 
-          sed -i 's/^kernel.string=.*/kernel.string=LineageOS guacamole baseline (unmodified)/' "$AK"
+          sed -i "s/^kernel.string=.*/kernel.string=LineageOS 23.2 guacamole nethunter (${STAGE})/" "$AK"
           sed -i 's/^do.devicecheck=.*/do.devicecheck=1/' "$AK"
           sed -i 's/^do.modules=.*/do.modules=0/' "$AK"
           sed -i 's/^do.systemless=.*/do.systemless=0/' "$AK"

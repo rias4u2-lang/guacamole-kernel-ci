@@ -8,12 +8,28 @@
 
 | Stage | Build | Artifact | SHA256 | Options added (summary) | UNAVAILABLE / limited | Manual phone test |
 |---|---:|---|---|---|---|---|
-| A - NetHunter core | PENDING | - | - | - | - | chroot start, HID gadget |
-| B - External WiFi | PENDING | - | - | - | - | external adapter lsusb, monitor mode |
-| C - SDR | PENDING | - | - | - | - | RTL-SDR detection |
-| D - Root (research) | N/A (no build) | - | - | - | - | - |
+| A - NetHunter core | PASS (run 48572047163, 2026-12-10, attempt 3) | `guacamole-nethunter-stageA-0521dc291cf1-20261210.zip` | `640688c77fbe6130f4565d8ce43ed0ddf7646da903ae6611acca03f049d11559` | SYSVIPC/POSIX_MQUEUE/UTS_NS/IPC_NS/PID_NS/NET_NS/USER_NS; USB_CONFIGFS_ACM/ECM/ECM_SUBSET/EEM/SERIAL/OBEX; USB_ACM(host); BT_RFCOMM/BT_RFCOMM_TTY/BT_HIDP (all verified present in final .config; no MISSING_FROM_FINAL_CONFIG) | Built-in qcacld-3.0 monitor/injection NOT ported (invasive; see 0.4). No out-of-tree WiFi drivers. Stage A zip kernel.string cosmetic was `baseline (unmodified)` (workflow fixed after). | Boot, `uname -r` contains g0521dc291cf1; NetHunter chroot start; USB HID gadget test; BT RFCOMM sanity. |
+| B - External WiFi | PENDING | - | - | planned: MAC80211+in-tree ath9k_htc/carl9170/rt2x00/rt2800usb/rtl8187/rtl8xxxu | RTW88/RTL8188EUS/MT76/RTL8812AU etc out-of-tree not in LOS 4.14 tree (see 0.1/Stage B notes) | external adapter lsusb, monitor mode/injection |
+| C - SDR | PENDING | - | - | planned: USB serial (FTDI/CP210X/CH341/PL2303), optional airspy/hackrf/msi2500 modules | DVB_USB_RTL28XXU must not block RTL-SDR userspace (blacklist if enabled) | RTL-SDR/HackRF detection, lsusb, rtl_test |
+| D - Root (research) | N/A (no build) | - | - | research only | - | Magisk/KernelSU decision |
 
 ## Log
+
+### Stage A (NetHunter core) — PASS
+- Date (UTC): 2026-12-10
+- Branch: `ci/nethunter` (base `ci/baseline-23.2`, kernel commit pinned `0521dc291cf10bd754fb5ff385e74875c406d577`)
+- Fragment: `fragments/nethunter-stageA.config` (commit `e08dc08`)
+- CI attempts:
+  1. Run `48567184578` (commit `e08dc08`) — FAIL: workflow looked for fragment at `$GITHUB_WORKSPACE/fragments/nethunter-stageA.config` but CI job had no checkout step for this repo (only kernel/toolchain were fetched). Evidence: log shows `test -f /home/runner/work/guacamole-kernel-ci/guacamole-kernel-ci/fragments/nethunter-stageA.config` failed; no "Checkout" step present in job steps.
+  2. Run `48568826541` (commit `4d8362d`, added debug/find) — FAIL: same root cause (missing checkout). Debug showed workspace had no fragments dir.
+  3. Fix `53222aa`: added `actions/checkout@v4` as first step. Run `48570017763` — FAIL: configure step succeeded but Build step failed with `make_args.txt: No such file or directory` because MAKE_ARGS/make_args.txt handling was lost during workflow rewrite.
+  4. Fix `10d04df`: restored MAKE_ARGS + `make_args.txt` write/read. Run `48572047163` — SUCCESS (completed success, ~15 min build window).
+- Artifact: `guacamole-nethunter-stageA-0521dc291cf1-20261210.zip` (downloaded to `~/guac-artifact-nh/stageA/`)
+- SHA256: `640688c77fbe6130f4565d8ce43ed0ddf7646da903ae6611acca03f049d11559`
+- Kernel image inside zip: `Image` (uncompressed), `Linux version 4.14.357-openela-perf-g0521dc291cf1 ... #1 SMP PREEMPT Thu Dec 10 14:59:19 UTC 2026`
+- AnyKernel3 checks (extracted): `do.devicecheck=1`, `device.name1=guacamole`, `device.name2=OnePlus7Pro` present. `BLOCK=auto;`, `IS_SLOT_DEVICE=auto;` set by workflow. `kernel.string` was `LineageOS guacamole baseline (unmodified)` (cosmetic; workflow fixed after this run to include stage).
+- Config verification: CI "stage config verification" step grepped final `out/.config` for every option from fragment; no `MISSING_FROM_FINAL_CONFIG` lines in log (confirmed by log grep). Confirmed present: CONFIG_SYSVIPC=y, CONFIG_POSIX_MQUEUE=y, CONFIG_UTS_NS=y, CONFIG_IPC_NS=y, CONFIG_PID_NS=y, CONFIG_NET_NS=y (and rest of fragment per same check).
+- Safety: no flash/fastboot/phone/credentials used.
 
 ## STEP 0 - RESEARCH (read-only)
 
