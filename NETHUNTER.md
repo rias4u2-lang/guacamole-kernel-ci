@@ -9,7 +9,7 @@
 | Stage | Build | Artifact | SHA256 | Options added (summary) | UNAVAILABLE / limited | Manual phone test |
 |---|---:|---|---|---|---|---|
 | A - NetHunter core | PASS (run 48572047163, 2026-12-10, attempt 3) | `guacamole-nethunter-stageA-0521dc291cf1-20261210.zip` | `640688c77fbe6130f4565d8ce43ed0ddf7646da903ae6611acca03f049d11559` | SYSVIPC/POSIX_MQUEUE/UTS_NS/IPC_NS/PID_NS/NET_NS/USER_NS; USB_CONFIGFS_ACM/ECM/ECM_SUBSET/EEM/SERIAL/OBEX; USB_ACM(host); BT_RFCOMM/BT_RFCOMM_TTY/BT_HIDP (all verified present in final .config; no MISSING_FROM_FINAL_CONFIG) | Built-in qcacld-3.0 monitor/injection NOT ported (invasive; see 0.4). No out-of-tree WiFi drivers. Stage A zip kernel.string cosmetic was `baseline (unmodified)` (workflow fixed after). | Boot, `uname -r` contains g0521dc291cf1; NetHunter chroot start; USB HID gadget test; BT RFCOMM sanity. |
-| B - External WiFi | PENDING | - | - | planned: MAC80211+in-tree ath9k_htc/carl9170/rt2x00/rt2800usb/rtl8187/rtl8xxxu | RTW88/RTL8188EUS/MT76/RTL8812AU etc out-of-tree not in LOS 4.14 tree (see 0.1/Stage B notes) | external adapter lsusb, monitor mode/injection |
+| B - External WiFi | PASS (run 48581667486, 2026-12-10, attempt 2) | `guacamole-nethunter-stageB-0521dc291cf1-20261210.zip` | `2c95f86b90a29ac0b63bdce2aba454014355fba4dcae14ddc138e70de48324c2` | Cumulative A + MAC80211/RC_MINSTREL_HT/MESH/LEDS + ATH9K_HTC/CARL9170/RT2500USB/RT73USB/RT2800USB/RTL8187/RTL8XXXU (all verified present in final .config) | Out-of-tree RTW88/RTL8188EUS/MT76/RTL8812AU/8814AU/88x2BU NOT ported (source not in LOS tree). Internal qcacld-3.0 injection/monitor NOT patched. | USB OTG adapter; `lsusb` shows adapter; `ip link`/`iw` shows interface; monitor mode test (`airmon-ng`/`iw`); injection test adapter-dependent |
 | C - SDR | PENDING | - | - | planned: USB serial (FTDI/CP210X/CH341/PL2303), optional airspy/hackrf/msi2500 modules | DVB_USB_RTL28XXU must not block RTL-SDR userspace (blacklist if enabled) | RTL-SDR/HackRF detection, lsusb, rtl_test |
 | D - Root (research) | N/A (no build) | - | - | research only | - | Magisk/KernelSU decision |
 
@@ -133,4 +133,85 @@ Notes:
 - Devices needing kernel drivers: some DVB tuners, some SDRs with in-kernel media drivers (airspy/hackrf/msi2500 have optional kernel modules).
 - **Conflict:** `DVB_USB_RTL28XXU` (kernel DVB) binds RTL-SDR devices and blocks librtlsdr userspace access. v0lk3n enabled DVB_CORE/AIRSPY/HACKRF/MSI2500 but did not obviously address rtl28xxu conflict in the defconfig grep. Safe approach: do NOT enable `DVB_USB_RTL28XXU` (or build as module and document blacklist `blacklist dvb_usb_rtl28xxu`); enable USB_AIRSPY/USB_HACKRF/USB_MSI2500 as modules where possible.
 - USB OTG on guacamole/sm8150: `CONFIG_USB_DWC3_DUAL_ROLE=y` is present in v0lk3n base; base has USB gadget/host support. External adapter/SDR use requires USB-C OTG adapter/cable.
+
+## STAGE B - EXTERNAL WIFI (cumulative on A)
+
+### Planned / implemented scope
+- In-tree (4.14, verified present): `CONFIG_MAC80211` stack + `ATH9K_HTC`, `CARL9170`, RT2x00 (`RT2500USB/RT73USB/RT2800USB*`), `RTL8187`, `RTL8XXXU` (+ UNTESTED). These are the practical in-tree USB WiFi drivers for monitor/injection on 4.14.
+- Out-of-tree (NOT added in this build): RTW88 family, RTL8188EUS, MT76, RTL8812AU/RTL8814AU/RTL88x2BU (aircrack-ng/realtek), etc. v0lk3n's reference fork adds rtw88/rtl8188eus/mt76 source trees and Kconfig wiring (compare showed added driver dirs). Porting them requires importing driver sources + Kconfig/Makefile wiring into this kernel source during build; not done in Stage B to avoid invasive/unverified source changes. Status: **UNAVAILABLE in this build** (source not integrated).
+- Built-in Qualcomm WCN399x (qcacld-3.0): monitor/injection remains **LIMITED/NOT PORTED** (see 0.4). No qcacld patches applied.
+
+### Expected adapter coverage (if drivers work on device/USB OTG)
+- ath9k_htc: Atheros AR9271 (e.g. Alfa AWUS036NHA) — common monitor/injection adapter.
+- carl9170: Atheros AR9170 USB.
+- rt2800usb/rt73usb/rt2500usb: Ralink/Mediatek legacy USB (varies by chipset/firmware).
+- rtl8187: Realtek RTL8187L.
+- rtl8xxxu: various Realtek USB (unstable/limited depending on chipset; "UNTESTED" enabled).
+Not covered by in-tree build: RTL8812AU/8814AU/88xx2bu/8821au, RTL8188EUS, MT76x/mt7921 etc., rtw88 modern Realtek USB — need out-of-tree source port.
+
+### Build result
+- PASS. Run `48581667486` (stageB, ref ci/nethunter, commit `0521dc291cf10bd754fb5ff385e74875c406d577`) completed success on 2026-12-10.
+- Attempt 1: run `48576641462` failed in packaging due to unbound `${STAGE}` in kernel.string sed (STAGE was defined later). Fix `283f0fc` moved STAGE definition earlier. Attempt 2 passed.
+- Artifact: `guacamole-nethunter-stageB-0521dc291cf1-20261210.zip` (sha256 `2c95f86b90a29ac0b63bdce2aba454014355fba4dcae14ddc138e70de48324c2`).
+- Verification: Image present; kernel string `Linux version 4.14.357-openela-perf-g0521dc291cf1 ... #1 SMP PREEMPT Thu Dec 10 15:49:19 UTC 2026`; AnyKernel3 `do.devicecheck=1`, `device.name1=guacamole`, `device.name2=OnePlus7Pro`, `kernel.string=LineageOS 23.2 guacamole nethunter (stageB)`.
+- Config verification: no `MISSING_FROM_FINAL_CONFIG` in CI log.
+- Not included (documented): out-of-tree RTW88/RTL8188EUS/MT76/RTL8812AU family (need source import+Kconfig/Makefile wiring; v0lk3n reference has them but porting is invasive). qcacld-3.0 monitor/injection patches not ported.
+
+## STAGE C - SDR (cumulative on B)
+
+### SDR device classes (research)
+- **USB host + userspace libusb only (no special kernel driver beyond generic USB):** RTL-SDR (RTL2832U/R820T/etc, userspace `librtlsdr`/`rtl_*`), HackRF (userspace `libhackrf`), Airspy (userspace `libairspy`), LimeSDR/LimeSDR Mini (LimeSuite), YARD Stick One, PlutoSDR (USB ethernet/RNDIS gadget side depends), many CC1111/UBertooth-class devices. Main kernel requirement: working USB host/OTG + permissions.
+- **Kernel driver optional/available (in-tree 4.14):** `USB_AIRSPY` (media/usb/airspy, V4L2), `USB_HACKRF` (media/usb/hackrf, V4L2), `USB_MSI2500` (media/usb/msi2500, depends on SPI). These expose V4L2 SDR interfaces; userspace libs may still be used depending on app.
+- **Kernel DVB driver conflict:** `DVB_USB_RTL28XXU` binds RTL2832U DVB devices and blocks `librtlsdr` userspace access. Do NOT enable it for RTL-SDR use. If ever present as module, blacklist `dvb_usb_rtl28xxu` (and related dvb modules claiming the stick).
+
+### USB OTG / host support (guacamole/sm8150)
+- Base/vendor config already enables USB gadget/configfs and DWC3 (platform sm8150 uses DWC3). v0lk3n defconfig shows `CONFIG_USB_DWC3=y` and `CONFIG_USB_DWC3_DUAL_ROLE=y`; base build also supports USB. Physical use requires USB-C OTG adapter/cable and external power for power-hungry adapters/SDRs.
+- USB serial/CDC options useful for SDR/adapters/controllers (verified in 4.14 Kconfig): `USB_ACM` (host CDC ACM, enabled Stage A), `USB_SERIAL` + `USB_SERIAL_FTDI_SIO`, `USB_SERIAL_CP210X`, `USB_SERIAL_CH341`, `USB_SERIAL_PL2303`.
+
+### Planned Stage C config (verified names)
+- Enable USB serial: `CONFIG_USB_SERIAL=y`, `CONFIG_USB_SERIAL_GENERIC=y`, `CONFIG_USB_SERIAL_FTDI_SIO=y`, `CONFIG_USB_SERIAL_CP210X=y`, `CONFIG_USB_SERIAL_CH341=y`, `CONFIG_USB_SERIAL_PL2303=y`.
+- Enable SDR kernel modules (safe): `CONFIG_USB_AIRSPY=m`, `CONFIG_USB_HACKRF=m` (deps: MEDIA_USB_SUPPORT=y already, VIDEO_V4L2 in kernel). `USB_MSI2500` not enabled (needs SPI dep; low priority).
+- Explicitly keep `# CONFIG_DVB_USB_RTL28XXU is not set`.
+
+### Build result
+- (updated after CI)
+
+## STAGE D - ROOT (research only, NO BUILD)
+
+### Context
+- NetHunter app/chroot needs root. Phone currently runs LOS 23.2 (Android 16-era LOS 23.2 build), bootloader unlocked, Magisk not installed as part of this work. Kernel is our self-built 4.14.357 non-GKI Image (no GKI).
+- Requirement: do NOT implement; research only.
+
+### Option 1: KernelSU (official tiann/KernelSU) — non-GKI manual integration
+- **Official status (verified 2026-12-10):** KernelSU docs state "Since KernelSU v1.0, we have dropped official support for non-GKI devices" (https://kernelsu.org/guide/how-to-integrate-for-non-gki.html, archived). Last non-GKI-documented version: `v0.9.5`. Latest release observed: `v3.3.1` (GitHub releases API, 2026-12-10) but non-GKI support is not the official supported path.
+- **Integration method for 4.14 (non-GKI):** manual kernel source hooks (preferred for 4.14) or kprobe mode.
+  - Add source: `curl -LSs "https://raw.githubusercontent.com/tiann/KernelSU/main/kernel/setup.sh" | bash -s v0.9.5` (pinned; do not use floating main blindly).
+  - Config: `CONFIG_KSU=y` in defconfig (and for kprobe mode: `CONFIG_KPROBES=y`, `CONFIG_HAVE_KPROBES=y`, `CONFIG_KPROBE_EVENTS=y`).
+  - Manual hooks (4 places): `fs/exec.c` (`do_execveat_common` / `__do_execve_file` path) -> `ksu_handle_execveat*`; `fs/open.c` (`do_faccessat`) -> `ksu_handle_faccessat`; `fs/read_write.c` (`vfs_read`) -> `ksu_handle_vfs_read`; `fs/stat.c` (`vfs_statx` or fallback `vfs_fstatat`) -> `ksu_handle_stat`. All behind `#ifdef CONFIG_KSU`.
+  - 4.14 is <5.9: may need `path_umount` backport for module umount feature.
+- **Pros:** kernel-level root; can hide better than userspace-only in some cases; integrates with KernelSU manager/modules.
+- **Cons/risks:** official non-GKI support dropped; v0.9.5 is old; manual hooks touch core VFS/exec paths (bootloop/security risk); must match exact kernel function signatures for 4.14.357-qcom; kprobe can be broken on vendor 4.14; needs rebuild + boot test; SELinux/AVC denials possible; module ecosystem moved on.
+
+### Option 2: KernelSU forks claiming non-GKI support
+- Forks exist (e.g. KernelSU-Next, rsuntk KernelSU, WildKSU, backslashxx forks, etc.) that claim broader/non-GKI support. **Not verified here** for sm8150/4.14.357/LOS23.2.
+- **Pros:** may have newer patches/fixes for 4.14.
+- **Cons:** trust/supply-chain risk; API/manager compatibility varies; must audit exact patches; still requires kernel source hooks/rebuild.
+
+### Option 3: Magisk (userspace/boot-image patch)
+- **How:** patch boot image with Magisk app (no kernel source changes). Our build already produces an AnyKernel3 zip / we have boot image backup.
+- **Pros:** no kernel source modification; easy to update; works with stock/custom kernels; well-known on LOS; lowest risk to kernel stability; can be undone by flashing clean boot.
+- **Cons:** userspace visibility is higher than kernel-integrated root; some NetHunter features still work fine, others may need extra modules; Zygisk/denylist behavior differs from KernelSU.
+
+### Recommendation (for this device now)
+- **Prefer Magisk first** for root on this LOS 23.2 + 4.14 build: minimal risk, no kernel rebuild, compatible with our already-flashed clean kernel. This is enough to run NetHunter chroot/app.
+- **KernelSU only if needed:** if user specifically needs KernelSU, use manual-hook integration on a separate branch/artifact (pinned v0.9.5 or a verified fork commit), test via `fastboot boot` only before flashing, and keep Magisk/clean boot fallback. Do not combine with untested WiFi injection patches.
+
+### Exact patch points (from KernelSU non-GKI doc, for future implementation)
+- `fs/exec.c`: add ksu_execveat/ksu_execveat_sucompat declarations and call in `do_execveat_common`.
+- `fs/open.c`: add ksu_handle_faccessat declaration and call in `do_faccessat`.
+- `fs/read_write.c`: add ksu_vfs_read_hook/ksu_handle_vfs_read and call in `vfs_read`.
+- `fs/stat.c`: add ksu_handle_stat and call in `vfs_statx` (or `vfs_fstatat` if no vfs_statx).
+- defconfig: `CONFIG_KSU=y`.
+- Verify symbol names/signatures against this exact 4.14.357 tree before applying.
+
 
