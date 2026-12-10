@@ -174,6 +174,17 @@ jobs:
           if [ "${STAGE}" = "stageB" ]; then EXTRA_FRAG="$GITHUB_WORKSPACE/fragments/nethunter-stageB.config"; fi
           if [ "${STAGE}" = "stageC" ]; then EXTRA_FRAG="$GITHUB_WORKSPACE/fragments/nethunter-stageC.config"; fi
           if [ -n "${EXTRA_FRAG}" ]; then
+            echo "=== looking for stage fragment ==="
+            echo "GITHUB_WORKSPACE=$GITHUB_WORKSPACE"
+            ls -la "$GITHUB_WORKSPACE/" || true
+            ls -la "$GITHUB_WORKSPACE/fragments/" || true
+            if [ ! -f "${EXTRA_FRAG}" ]; then
+              FOUND="$(find "$GITHUB_WORKSPACE" -name "nethunter-${STAGE}.config" -type f | head -1 || true)"
+              if [ -n "${FOUND}" ]; then
+                echo "Found fragment via find: ${FOUND}"
+                EXTRA_FRAG="${FOUND}"
+              fi
+            fi
             test -f "${EXTRA_FRAG}"
             cp "${EXTRA_FRAG}" "arch/arm64/configs/vendor/nethunter-${STAGE}.config"
             echo "Added stage fragment: ${EXTRA_FRAG}"
