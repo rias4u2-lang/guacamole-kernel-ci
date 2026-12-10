@@ -157,6 +157,7 @@ jobs:
         working-directory: ${{ github.workspace }}/kernel
         run: |
           set -euxo pipefail
+          export PATH="$HOME/toolchains/${CLANG_DIR_NAME}/bin:$PATH"
 
           if [ -z "${KERNEL_IMAGE_NAME:-}" ]; then
             echo "KERNEL_IMAGE_NAME is not set (was it exported by the build step?)"
@@ -193,6 +194,20 @@ jobs:
             echo "Added stage fragment: ${EXTRA_FRAG}"
           fi
 
+          MAKE_ARGS=(
+            O=out
+            ARCH=arm64
+            CC=clang
+            LD=ld.lld
+            AR=llvm-ar
+            NM=llvm-nm
+            OBJCOPY=llvm-objcopy
+            OBJDUMP=llvm-objdump
+            STRIP=llvm-strip
+            CLANG_TRIPLE=aarch64-linux-gnu-
+            CROSS_COMPILE=aarch64-linux-gnu-
+          )
+
           echo "=== make defconfig ==="
           read -r -a DEFCONFIG_LIST <<< "${DEFCONFIG}"
           if [ -n "${EXTRA_FRAG}" ]; then
@@ -200,7 +215,7 @@ jobs:
           fi
           if [ "${#DEFCONFIG_LIST[@]}" -gt 1 ]; then
             echo "Multiple config fragments detected (${#DEFCONFIG_LIST[@]}); using scripts/kconfig/merge_config.sh"
-            test -x scripts/kconfig/merge_config.sh
+            test -x scripts/kconfig/merge_config.sh || { echo "ERROR: scripts/kconfig/merge_config.sh not found"; exit 1; }
             FRAG_PATHS=()
             for frag in "${DEFCONFIG_LIST[@]}"; do
               if [ -f "arch/arm64/configs/${frag}" ]; then
@@ -208,16 +223,21 @@ jobs:
               elif [ -f "${frag}" ]; then
                 FRAG_PATHS+=("${frag}")
               else
-                echo "defconfig fragment not found: ${frag}"
+                echo "ERROR: config fragment not found: ${frag}" >&2
                 exit 1
               fi
             done
-            ( cd "$PWD" && KCONFIG_CONFIG=out/.config bash scripts/kconfig/merge_config.sh -m -O out "${FRAG_PATHS[@]}" )
-            make O=out ARCH=arm64 olddefconfig
+            mkdir -p out
+            export KCONFIG_CONFIG="$PWD/out/.config"
+            bash scripts/kconfig/merge_config.sh -O out -m "${FRAG_PATHS[@]}" || {
+              echo "WARNING: merge_config.sh returned nonzero (may be warnings); checking for out/.config"
+            }
+            test -f out/.config || { echo "ERROR: merge_config.sh did not produce out/.config"; exit 1; }
+            make "${MAKE_ARGS[@]}" olddefconfig
           else
             if [ -f "arch/arm64/configs/${DEFCONFIG}" ]; then
               echo "Using defconfig: ${DEFCONFIG}"
-              make O=out ARCH=arm64 "${DEFCONFIG}"
+              make "${MAKE_ARGS[@]}" "${DEFCONFIG}"
             else
               echo "Defconfig not found in tree: arch/arm64/configs/${DEFCONFIG}"
               echo "=== listing arch/arm64/configs matching *guacamole* ==="
@@ -243,7 +263,7 @@ jobs:
             fi
           done
 
-          make O=out ARCH=arm64 olddefconfig
+          make "${MAKE_ARGS[@]}" olddefconfig
 
           echo "=== VDSO / COMPAT_VDSO config check ==="
           grep -E "CONFIG_COMPAT_VDSO|CONFIG_VDSO" out/.config || true
@@ -254,6 +274,7 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends gcc-arm-linux-gnueabi
             arm-linux-gnueabi-gcc --version | head -1
+            MAKE_ARGS+=(CROSS_COMPILE_ARM32=arm-linux-gnueabi-)
           else
             echo "CONFIG_COMPAT_VDSO=y not set; no ARM32 cross-compiler needed."
             echo "COMPAT_VDSO_NEEDS_ARM32=no" >> "$GITHUB_ENV"
@@ -278,6 +299,9 @@ jobs:
               esac
             done < "${EXTRA_FRAG}"
           fi
+
+          printf '%s\n' "${MAKE_ARGS[@]}" > "$GITHUB_WORKSPACE/make_args.txt"
+          echo "Wrote make_args.txt"
 
       - name: Build kernel
         id: build
