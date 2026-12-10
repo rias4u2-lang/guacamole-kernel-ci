@@ -41,6 +41,9 @@ jobs:
         CONFIG_PROC_CMDLINE_APPEND_ANDROID_FORCE_NORMAL_BOOT=y
 
     steps:
+      - name: Checkout CI repo (for fragments/workflow scripts)
+        uses: actions/checkout@v4
+
       - name: Show runner info
         run: |
           set -euxo pipefail
