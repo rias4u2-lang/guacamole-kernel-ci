@@ -1,12 +1,13 @@
 # PROGRESS.md — guacamole (OnePlus 7 Pro, sm8150) kernel CI
 
 ## Summary (top)
-- **Status:** BASELINE CI BUILD SUCCEEDED (first attempt)
+- **Status:** ROM-MATCHED CI BUILD SUCCEEDED (lineage-23.2, commit 0521dc291cf1)
 - **Goal:** Reproducible baseline Android kernel for OnePlus 7 Pro (guacamole, sm8150) built by GitHub Actions, packaged as flashable AnyKernel3 zip.
-- **What works:** Workflow builds lineage-24.0 (guacamole) on ubuntu-22.04 with AOSP clang-r383902, fragment defconfig (`vendor/sm8150-perf_defconfig vendor/oplus.config vendor/oplus_non_dynamic.config`), `Image` target, AnyKernel3 packaging. Run succeeded: https://github.com/rias4u2-lang/guacamole-kernel-ci/actions/runs/48428983675 (ref `ci/baseline`, 2026-12-09T23:17:17Z). Zip verified locally (contains `Image` 47,030,272 bytes + `anykernel.sh`).
-- **What does not / not verified:** No on-device boot/flash test performed (forbidden). AnyKernel3 `BLOCK=auto`/`IS_SLOT_DEVICE=auto` and runtime flashing behavior unverified on device. KernelSU/NetHunter not implemented (see NEXT.md).
-- **Artifact location:** GitHub Actions run 48428983675 artifact `guacamole-kernel-zip` (`guacamole-lineage-baseline-20261209.zip`, 22M, sha256 `099bc78e621d2cf703637bee9d77e62e129c6c0165d5c84a7af680f2894f3e4f`). Local copy: `~/guac-artifact/guacamole-lineage-baseline-20261209.zip`.
-- **Manual steps required in morning:** Back up stock boot image, confirm fastboot/recovery access, flash/test the zip manually if desired; review NEXT.md before any Phase 2 changes.
+- **What works:** Workflow pinned to kernel commit `0521dc291cf10bd754fb5ff385e74875c406d577` (lineage-23.2, matches phone LOS 23.2 nightly). Build succeeded: https://github.com/rias4u2-lang/guacamole-kernel-ci/actions/runs/48547013221 (ref `ci/baseline-23.2`, attempt 1). Zip contains `Image` + `anykernel.sh`; kernel version string verified as `4.14.357-openela-perf-g0521dc291cf1` (clang r383902).
+- **Previous build (lineage-24.0, wrong for this phone):** run 48428983675 / artifact `~/guac-artifact/guacamole-lineage-baseline-20261209.zip` (sha256 `099bc78e621d2cf703637bee9d77e62e129c6c0165d5c84a7af680f2894f3e4f`).
+- **What does not / not verified:** No on-device boot/flash test performed (forbidden). AnyKernel3 runtime flashing behavior unverified on device. Module/vendor compatibility still must be validated on-device before flash.
+- **Artifact location (ROM-matched):** GitHub Actions run 48547013221 artifact `guacamole-kernel-zip` (`guacamole-lineage23.2-0521dc291cf1-20261210.zip`, 22M, sha256 `0a974e4b5224191d95e8a101797506429757bbef28a193ddff8a50f7ad12fbcb`). Local copy: `~/guac-artifact-23.2/guacamole-lineage23.2-0521dc291cf1-20261210.zip`.
+- **Manual steps required in morning:** Back up stock boot image, confirm fastboot/recovery access, test via `fastboot boot` repacked image first (see PREFLASH.md), only then consider flashing zip.
 
 ## Log
 
@@ -172,3 +173,15 @@ Changes made to `.github/workflows/build-kernel.yml`:
 - Toolchain/defconfig/fragments same as 24.0 baseline; pinned to exact commit for ROM match.
 
 **Step 3:** Workflow updated to build pinned commit (`commit` input default `0521dc291cf10bd754fb5ff385e74875c406d577`, branch `lineage-23.2`), clone-by-commit with SHA verification, zip name includes short SHA.
+
+**Step 4/5 (CI build result):**
+- Run: https://github.com/rias4u2-lang/guacamole-kernel-ci/actions/runs/48547013221
+- Branch: `ci/baseline-23.2` (pushed), workflow `build-kernel.yml`
+- Inputs: `branch=lineage-23.2`, `commit=0521dc291cf10bd754fb5ff385e74875c406d577`
+- Result: **SUCCESS** (attempt 1, 20m6s). All steps green.
+- Artifact: `guacamole-kernel-zip` downloaded to `~/guac-artifact-23.2/guacamole-lineage23.2-0521dc291cf1-20261210.zip` (22M)
+- SHA256: `0a974e4b5224191d95e8a101797506429757bbef28a193ddff8a50f7ad12fbcb`
+- Zip contents verified: `Image` (47,030,272 bytes) + `anykernel.sh` present.
+- Kernel version string verified: `Linux version 4.14.357-openela-perf-g0521dc291cf1 (runner@runnervm986ps) (Android (6443078 based on r383902) clang version 11.0.1 ... r383902 ...) #1 SMP PREEMPT Thu Dec 10 12:49:40 UTC 2026`
+- Match: contains `g0521dc291cf1` and matches phone kernel family (`4.14.357-openela-perf-g0521dc291cf1`).
+
