@@ -4,9 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       branch:
-        description: "LineageOS kernel branch to build (default: current guacamole release per lineage wiki)"
+        description: "LineageOS kernel branch (used when commit is empty)"
         required: true
-        default: "lineage-24.0"
+        default: "lineage-23.2"
+        type: string
+      commit:
+        description: "Exact kernel commit SHA to build (preferred; leave empty to use branch HEAD)"
+        required: false
+        default: "0521dc291cf10bd754fb5ff385e74875c406d577"
         type: string
 
 jobs:
@@ -16,10 +21,9 @@ jobs:
     env:
       ARCH: arm64
       KERNEL_REPO: https://github.com/LineageOS/android_kernel_oneplus_sm8150.git
-      # Default image/defconfig target current LineageOS 24.0 (guacamole) per lineage wiki/device tree.
-      # lineage-24.0 sm8150-common: BOARD_KERNEL_IMAGE_NAME=Image, TARGET_KERNEL_CONFIG=vendor/sm8150-perf_defconfig vendor/oplus.config
-      # guacamole adds: vendor/oplus_non_dynamic.config (carries CONFIG_INITRAMFS_IGNORE_SKIP_FLAG=y and
-      # CONFIG_PROC_CMDLINE_APPEND_ANDROID_FORCE_NORMAL_BOOT=y). For older branches (e.g. lineage-22.1) override inputs/vars.
+      # lineage-23.2 (guacamole, LOS 23.2) uses same sm8150 defconfig fragments as 24.0 (verified from device tree).
+      # sm8150-common BoardConfigCommon.mk (lineage-23.2): BOARD_KERNEL_IMAGE_NAME=Image, TARGET_KERNEL_CONFIG=vendor/sm8150-perf_defconfig vendor/oplus.config
+      # guacamole BoardConfig.mk (lineage-23.2): TARGET_KERNEL_CONFIG += vendor/oplus_non_dynamic.config
       KERNEL_IMAGE_NAME: Image
       DEFCONFIG: vendor/sm8150-perf_defconfig vendor/oplus.config vendor/oplus_non_dynamic.config
       # AOSP clang-r383902 (x86_64) as referenced by kernel/build.config.common
@@ -111,17 +115,34 @@ jobs:
         run: |
           set -euxo pipefail
           BRANCH="${{ inputs.branch }}"
-          echo "Cloning ${KERNEL_REPO} branch=${BRANCH}"
-          git clone --depth=1 -b "${BRANCH}" "${KERNEL_REPO}" kernel
-          cd kernel
+          COMMIT="${{ inputs.commit }}"
+          if [ -n "${COMMIT}" ]; then
+            echo "Cloning ${KERNEL_REPO} and checking out pinned commit ${COMMIT}"
+            git init kernel
+            cd kernel
+            git remote add origin "${KERNEL_REPO}"
+            git fetch --depth=1 origin "${COMMIT}"
+            git checkout --detach FETCH_HEAD
+          else
+            echo "Cloning ${KERNEL_REPO} branch=${BRANCH}"
+            git clone --depth=1 -b "${BRANCH}" "${KERNEL_REPO}" kernel
+            cd kernel
+          fi
           echo "=== git remote -v ==="
           git remote -v
+          echo "=== git rev-parse HEAD ==="
+          git rev-parse HEAD
           echo "=== git branch --show-current ==="
-          git branch --show-current
+          git branch --show-current || true
           echo "=== git log -1 --oneline ==="
           git log -1 --oneline
           echo "=== Makefile version lines ==="
           sed -n '1,10p' Makefile | grep -E "^(VERSION|PATCHLEVEL|SUBLEVEL|EXTRAVERSION|NAME)" || true
+          if [ -n "${COMMIT}" ]; then
+            ACTUAL="$(git rev-parse HEAD)"
+            [ "${ACTUAL}" = "${COMMIT}" ] || { echo "ERROR: expected commit ${COMMIT} but got ${ACTUAL}"; exit 1; }
+            echo "Pinned commit verified: ${ACTUAL}"
+          fi
 
       - name: Configure kernel (defconfig + guacamole extra flags)
         shell: bash
@@ -132,15 +153,13 @@ jobs:
           mkdir -p out
 
           # NOTE (from kernel tree / device tree, not guessed):
-          # - build.config.common: CC=clang, LD=ld.lld, CLANG_PREBUILT_BIN=.../clang-r383902/bin
-          # - build.config.aarch64: CLANG_TRIPLE=aarch64-linux-gnu-
-          # - device sm8150-common BoardConfigCommon.mk: TARGET_KERNEL_CONFIG=lineage_sm8150_defconfig
-          # - device guacamole BoardConfig.mk: CONFIG_INITRAMFS_IGNORE_SKIP_FLAG=y
-          #                                    CONFIG_PROC_CMDLINE_APPEND_ANDROID_FORCE_NORMAL_BOOT=y
-          # The 4.14 Makefile also has a CLANG_FLAGS path that may add -no-integrated-as and
-          # expects GCC toolchain/binutils; CROSS_COMPILE is provided for binutils compatibility.
-          # LLVM_IAS is intentionally NOT set (stock build.config does not set it); this keeps
-          # the build closer to the baseline Makefile behavior.
+          # - build.config.common (lineage-23.2): CC=clang, LD=ld.lld, CLANG_PREBUILT_BIN=.../clang-r383902/bin
+          # - build.config.aarch64: CLANG_TRIPLE/CROSS_COMPILE aarch64-linux-gnu-
+          # - sm8150-common BoardConfigCommon.mk (lineage-23.2): TARGET_KERNEL_CONFIG=vendor/sm8150-perf_defconfig vendor/oplus.config; BOARD_KERNEL_IMAGE_NAME=Image
+          # - guacamole BoardConfig.mk (lineage-23.2): TARGET_KERNEL_CONFIG += vendor/oplus_non_dynamic.config
+          #   (oplus_non_dynamic.config carries CONFIG_INITRAMFS_IGNORE_SKIP_FLAG=y and CONFIG_PROC_CMDLINE_APPEND_ANDROID_FORCE_NORMAL_BOOT=y)
+          # The 4.14 Makefile may add -no-integrated-as in CLANG_FLAGS path; CROSS_COMPILE provided for binutils.
+          # LLVM_IAS intentionally NOT set (stock build.config does not set it).
           # If the Makefile/build.config contradicts these flags, review before building.
 
           MAKE_ARGS=(
@@ -324,7 +343,8 @@ jobs:
           echo "AnyKernel3 devicecheck/name verification: OK"
 
           DATE_UTC="$(date -u +%Y%m%d)"
-          ZIP_NAME="guacamole-lineage-baseline-${DATE_UTC}.zip"
+          SHORT_SHA="$(cd "$GITHUB_WORKSPACE/kernel" && git rev-parse --short=12 HEAD)"
+          ZIP_NAME="guacamole-lineage23.2-${SHORT_SHA}-${DATE_UTC}.zip"
           (cd AnyKernel3 && zip -r9 "../${ZIP_NAME}" ./* -x .gitignore)
           echo "ZIP_NAME=${ZIP_NAME}" >> "$GITHUB_ENV"
           ls -lh "${ZIP_NAME}"
@@ -342,5 +362,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: guacamole-kernel-zip
-          path: guacamole-lineage-baseline-*.zip
+          path: guacamole-*.zip
           if-no-files-found: warn

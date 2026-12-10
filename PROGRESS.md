@@ -1,12 +1,12 @@
 # PROGRESS.md — guacamole (OnePlus 7 Pro, sm8150) kernel CI
 
 ## Summary (top)
-- **Status:** LOCAL PREP COMPLETE / CI RUN BLOCKED (no gh auth, no git remote)
+- **Status:** BASELINE CI BUILD SUCCEEDED (first attempt)
 - **Goal:** Reproducible baseline Android kernel for OnePlus 7 Pro (guacamole, sm8150) built by GitHub Actions, packaged as flashable AnyKernel3 zip.
-- **What works (locally):** Kernel source/branch/defconfig/toolchain verified (LineageOS wiki + git ls-remote + raw device/kernel files). Workflow updated for **lineage-24.0** (current guacamole release): fragment defconfig (`vendor/sm8150-perf_defconfig vendor/oplus.config vendor/oplus_non_dynamic.config`), `Image` target, clang-r383902, no `LLVM_IAS`, conditional COMPAT_VDSO ARM32 toolchain, AnyKernel3 block/slot logging + explicit `BLOCK=auto;`/`IS_SLOT_DEVICE=auto;` + devicecheck/name verification. YAML validated (`yaml.safe_load`) and shellcheck passed on run blocks. Local branch `ci/baseline` committed.
-- **What does not / blocked:** No GitHub Actions run was triggered (gh not authenticated, no remote configured). No built artifact downloaded/verified. Real-runner build success, AnyKernel3 runtime behavior, and bootability are unverified.
-- **Artifact location:** None locally. After CI success: GitHub Actions artifacts `guacamole-kernel-zip` (`guacamole-lineage-baseline-<YYYYMMDD>.zip`) and `build-log` (`build.log`).
-- **Manual steps required in morning:** See "Manual steps required in morning (exact)" below (authenticate gh, add remote, push `ci/baseline`, trigger workflow, watch, download/verify zip).
+- **What works:** Workflow builds lineage-24.0 (guacamole) on ubuntu-22.04 with AOSP clang-r383902, fragment defconfig (`vendor/sm8150-perf_defconfig vendor/oplus.config vendor/oplus_non_dynamic.config`), `Image` target, AnyKernel3 packaging. Run succeeded: https://github.com/rias4u2-lang/guacamole-kernel-ci/actions/runs/48428983675 (ref `ci/baseline`, 2026-12-09T23:17:17Z). Zip verified locally (contains `Image` 47,030,272 bytes + `anykernel.sh`).
+- **What does not / not verified:** No on-device boot/flash test performed (forbidden). AnyKernel3 `BLOCK=auto`/`IS_SLOT_DEVICE=auto` and runtime flashing behavior unverified on device. KernelSU/NetHunter not implemented (see NEXT.md).
+- **Artifact location:** GitHub Actions run 48428983675 artifact `guacamole-kernel-zip` (`guacamole-lineage-baseline-20261209.zip`, 22M, sha256 `099bc78e621d2cf703637bee9d77e62e129c6c0165d5c84a7af680f2894f3e4f`). Local copy: `~/guac-artifact/guacamole-lineage-baseline-20261209.zip`.
+- **Manual steps required in morning:** Back up stock boot image, confirm fastboot/recovery access, flash/test the zip manually if desired; review NEXT.md before any Phase 2 changes.
 
 ## Log
 
@@ -137,3 +137,38 @@ Changes made to `.github/workflows/build-kernel.yml`:
 - **Does not / blocked:** no CI run executed (no gh auth/remote); no built artifact; no runtime build verification on GitHub runner. AnyKernel3 `BLOCK/IS_SLOT_DEVICE=auto` and 24.0 fragment merge need real-runner confirmation.
 - **Artifact location:** none locally. After CI success it will be in GitHub Actions artifact `guacamole-kernel-zip` (and `build-log`).
 
+
+### 2026-12-10 — Step 5/6: CI run SUCCESS (user authenticated & triggered)
+
+- Repo created by user: https://github.com/rias4u2-lang/guacamole-kernel-ci (public)
+- Pushed branches: `main`, `ci/baseline`
+- Workflow run: https://github.com/rias4u2-lang/guacamole-kernel-ci/actions/runs/48428983675
+  - Branch/ref: `ci/baseline` (workflow_dispatch, branch input `lineage-24.0`)
+  - Result: **SUCCESS** (all steps green, 14m0s)
+  - Steps: checkout/setup/install/clang download/kernel clone/defconfig+fragments+VDSO check/build Image/package AnyKernel3/upload log+zip all ✓
+- Artifact downloaded: `guacamole-kernel-zip` -> `~/guac-artifact/guacamole-lineage-baseline-20261209.zip`
+- Verification:
+  - `unzip -l` shows `Image` (47,030,272 bytes, 2026-12-10 07:31) and `anykernel.sh` (3402 bytes) present.
+  - sha256: `099bc78e621d2cf703637bee9d77e62e129c6c0165d5c84a7af680f2894f3e4f`
+  - zip size: 22M
+- No fixes/retries needed (succeeded on attempt 1).
+
+
+### 2026-12-10 — Rebuild for actual phone ROM (lineage-23.2 / 0521dc291cf1)
+
+**User-reported phone state (from user):** LineageOS 23.2-20260921-NIGHTLY-guacamole, kernel `4.14.357-openela-perf-g0521dc291cf1`.
+
+**Step 1 (verified):**
+- `git ls-remote --heads https://github.com/LineageOS/android_kernel_oneplus_sm8150.git | grep 0521dc291cf1` =>
+  `0521dc291cf10bd754fb5ff385e74875c406d577 refs/heads/lineage-23.2`
+- Conclusion: commit `0521dc291cf1` is HEAD of `lineage-23.2` kernel branch (verified; not guessed).
+
+**Step 2 (verified, lineage-23.2):**
+- Kernel (commit 0521dc291cf10bd754fb5ff385e74875c406d577): Makefile `4.14.357-openela`.
+- `build.config.common`: `CC=clang`, `LD=ld.lld`, `CLANG_PREBUILT_BIN=prebuilts-master/clang/host/linux-x86/clang-r383902/bin`.
+- `build.config.aarch64`: `ARCH=arm64`, `CROSS_COMPILE=aarch64-linux-gnu-`.
+- sm8150-common BoardConfigCommon.mk (lineage-23.2): `BOARD_KERNEL_IMAGE_NAME := Image`, `TARGET_KERNEL_CONFIG := vendor/sm8150-perf_defconfig vendor/oplus.config`, `TARGET_KERNEL_NO_GCC := true`, `BOARD_INCLUDE_DTB_IN_BOOTIMG := true`, `BOARD_BOOT_HEADER_VERSION := 2`.
+- guacamole BoardConfig.mk (lineage-23.2): `TARGET_KERNEL_CONFIG += vendor/oplus_non_dynamic.config`.
+- Toolchain/defconfig/fragments same as 24.0 baseline; pinned to exact commit for ROM match.
+
+**Step 3:** Workflow updated to build pinned commit (`commit` input default `0521dc291cf10bd754fb5ff385e74875c406d577`, branch `lineage-23.2`), clone-by-commit with SHA verification, zip name includes short SHA.
